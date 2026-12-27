@@ -9,6 +9,9 @@ const path = require('node:path');
 
 const WebSocketImpl = globalThis.WebSocket || require('ws');
 const ROOT = path.resolve(__dirname, '..');
+const HOST_NAME = 'Browser Test';
+const GUEST_NAME = 'Guest Test';
+const PASSCODE = '1234';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function findBrowser() {
@@ -76,7 +79,7 @@ async function startServer() {
     }
     try {
       const response = await fetch(`${base}/api/health`);
-      if (response.ok) return { child, base, output: () => output };
+      if (response.ok) return { child, base };
     } catch (error) {
       // The server is still starting.
     }
@@ -100,6 +103,30 @@ async function stopProcess(child) {
       // The process may already be gone.
     }
   }
+}
+
+function launchBrowser(browserPath, debugPort, userDataDir) {
+  const args = [
+    '--headless=new',
+    `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-background-networking',
+    '--disable-sync',
+    '--disable-component-update',
+    '--metrics-recording-only',
+    '--mute-audio',
+    '--use-fake-device-for-media-stream',
+    '--use-fake-ui-for-media-stream',
+    '--autoplay-policy=no-user-gesture-required',
+  ];
+  if (process.platform === 'linux') {
+    args.push('--no-sandbox', '--disable-dev-shm-usage');
+  }
+  args.push('about:blank');
+  return spawn(browserPath, args, { stdio: 'ignore' });
 }
 
 class Cdp {
@@ -242,6 +269,40 @@ async function waitFor(cdp, expression, description, timeoutMs = 15000) {
   throw new Error(`Timed out waiting for ${description}.`);
 }
 
+async function setInput(cdp, id, value) {
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.getElementById(${JSON.stringify(id)});
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`
+  );
+}
+
+async function click(cdp, id) {
+  await evaluate(cdp, `document.getElementById(${JSON.stringify(id)}).click()`);
+}
+
+async function waitForText(cdp, id, text, description) {
+  await waitFor(
+    cdp,
+    `document.getElementById(${JSON.stringify(id)}).textContent === ${JSON.stringify(text)}`,
+    description
+  );
+}
+
+function rowHas(name) {
+  return `[...document.querySelectorAll('.performer-row')].some((row) => row.textContent.includes(${JSON.stringify(name)}))`;
+}
+
+function rowExpression(name, body) {
+  return `(() => {
+    const row = [...document.querySelectorAll('.performer-row')].find((item) => item.textContent.includes(${JSON.stringify(name)}));
+    ${body}
+  })()`;
+}
+
 async function main() {
   const browserPath = findBrowser();
   assert.ok(
@@ -251,167 +312,171 @@ async function main() {
 
   let server;
   let browser;
-  let cdp;
+  let hostTab;
+  let guestTab;
   let userDataDir;
   const errors = [];
   const debugPort = await freePort();
 
   try {
     server = await startServer();
-
     const roomResponse = await fetch(`${server.base}/api/rooms`, { method: 'POST' });
     assert.strictEqual(roomResponse.status, 201);
     const { code, hostKey } = await roomResponse.json();
 
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jamcast-browser-'));
-    const args = [
-      '--headless=new',
-      `--remote-debugging-port=${debugPort}`,
-      `--user-data-dir=${userDataDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--disable-background-networking',
-      '--disable-sync',
-      '--disable-component-update',
-      '--metrics-recording-only',
-      '--mute-audio',
-      '--use-fake-device-for-media-stream',
-      '--use-fake-ui-for-media-stream',
-      '--autoplay-policy=no-user-gesture-required',
-    ];
-    if (process.platform === 'linux') {
-      args.push('--no-sandbox', '--disable-dev-shm-usage');
-    }
-    args.push('about:blank');
-    browser = spawn(browserPath, args, { stdio: 'ignore' });
+    browser = launchBrowser(browserPath, debugPort, userDataDir);
     await waitForCdp(debugPort);
 
-    cdp = await openPage(debugPort, `${server.base}/room.html?room=${code}`, {
-      preScript: `try { sessionStorage.setItem(${JSON.stringify(
-        `jamcast.host.${code}`
-      )}, ${JSON.stringify(hostKey)}); } catch (error) {}`,
+    const hostKeyScript = `try { sessionStorage.setItem(${JSON.stringify(
+      `jamcast.host.${code}`
+    )}, ${JSON.stringify(hostKey)}); } catch (error) {}`;
+    hostTab = await openPage(debugPort, `${server.base}/room.html?room=${code}`, {
+      preScript: hostKeyScript,
       errors,
     });
 
-    await waitFor(cdp, `document.readyState !== 'loading'`, 'page load', 20000);
+    await waitFor(hostTab, `document.readyState !== 'loading'`, 'page load', 20000);
     await waitFor(
-      cdp,
+      hostTab,
       `document.getElementById('join-btn') && !document.getElementById('join-btn').disabled`,
       'lobby ready',
       20000
     );
-    await waitFor(
-      cdp,
-      `document.getElementById('check-server-status').textContent === 'Reachable'`,
-      'server check'
-    );
-    await waitFor(
-      cdp,
-      `document.getElementById('check-relay-status').textContent === 'Direct only'`,
-      'media path check'
-    );
+    await waitForText(hostTab, 'check-server-status', 'Reachable', 'server check');
+    await waitForText(hostTab, 'check-relay-status', 'Direct only', 'media path check');
 
-    await evaluate(cdp, `document.getElementById('check-start-btn').click(); true`);
+    await click(hostTab, 'check-start-btn');
     await waitFor(
-      cdp,
+      hostTab,
       `document.getElementById('check-preview-wrap').dataset.state === 'live' && document.getElementById('check-preview').videoWidth > 0`,
-      'camera preview',
-      15000
+      'camera preview'
     );
     await waitFor(
-      cdp,
+      hostTab,
       `/Listening|picking up/.test(document.getElementById('check-mic-status').textContent)`,
-      'microphone meter',
-      10000
+      'microphone meter'
     );
 
-    await evaluate(
-      cdp,
-      `(() => {
-        const input = document.getElementById('name-input');
-        input.value = 'Browser Test';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        return true;
-      })()`
-    );
-    await evaluate(cdp, `document.getElementById('join-btn').click(); true`);
-    await waitFor(cdp, `document.getElementById('lobby').hidden === true`, 'join', 15000);
-    await waitFor(
-      cdp,
-      `document.getElementById('status-text').textContent === 'In room'`,
-      'in-room status'
-    );
-    await waitFor(
-      cdp,
-      `document.querySelector('.tile--local video') !== null`,
-      'local video tile'
-    );
-    await waitFor(
-      cdp,
-      `document.getElementById('host-card').hidden === false`,
-      'host controls',
-      5000
-    );
+    await setInput(hostTab, 'name-input', HOST_NAME);
+    await click(hostTab, 'join-btn');
+    await waitFor(hostTab, `document.getElementById('lobby').hidden === true`, 'join');
+    await waitForText(hostTab, 'status-text', 'In room', 'in-room status');
+    await waitFor(hostTab, `document.querySelector('.tile--local video') !== null`, 'local video tile');
+    await waitFor(hostTab, `document.getElementById('host-card').hidden === false`, 'host controls');
 
-    await evaluate(
-      cdp,
-      `(() => {
-        document.getElementById('host-passcode').value = '1234';
-        document.getElementById('host-lock-btn').click();
-        return true;
-      })()`
-    );
+    await setInput(hostTab, 'host-passcode', PASSCODE);
+    await click(hostTab, 'host-lock-btn');
+    await waitForText(hostTab, 'host-lock-state', 'Locked', 'locked state');
     await waitFor(
-      cdp,
-      `document.getElementById('host-lock-state').textContent === 'Locked'`,
-      'locked state'
-    );
-    await waitFor(
-      cdp,
-      `document.getElementById('stage-url').value.includes('pass=1234')`,
+      hostTab,
+      `document.getElementById('stage-url').value.includes(${JSON.stringify(
+        `pass=${PASSCODE}`
+      )})`,
       'stage link passcode'
     );
-    await evaluate(cdp, `document.getElementById('host-unlock-btn').click(); true`);
+
+    guestTab = await openPage(debugPort, `${server.base}/room.html?room=${code}`, {
+      errors,
+    });
+    await waitFor(guestTab, `document.readyState !== 'loading'`, 'guest page load', 20000);
     await waitFor(
-      cdp,
+      guestTab,
+      `document.getElementById('join-btn') && !document.getElementById('join-btn').disabled`,
+      'guest lobby ready',
+      20000
+    );
+
+    await setInput(guestTab, 'name-input', GUEST_NAME);
+    await click(guestTab, 'join-btn');
+    await waitFor(
+      guestTab,
+      `document.getElementById('lobby-error').textContent.includes('locked')`,
+      'passcode requirement'
+    );
+    await waitFor(guestTab, `!document.getElementById('join-btn').disabled`, 'guest join retry');
+    await setInput(guestTab, 'passcode-input', PASSCODE);
+    await click(guestTab, 'join-btn');
+    await waitFor(guestTab, `document.getElementById('lobby').hidden === true`, 'guest join');
+    await waitForText(guestTab, 'status-text', 'In room', 'guest in-room status');
+
+    await waitFor(hostTab, rowHas(GUEST_NAME), 'host sees guest');
+    await waitFor(
+      guestTab,
+      rowExpression(HOST_NAME, `return Boolean(row && row.querySelector('input.peer-volume'));`),
+      'guest volume slider'
+    );
+
+    await waitFor(
+      hostTab,
+      rowExpression(
+        GUEST_NAME,
+        `const slider = row && row.querySelector('input.peer-volume');
+        const videos = [...document.querySelectorAll('.tile:not(.tile--local) video')];
+        if (!slider || videos.length === 0) return false;
+        slider.value = '35';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        return videos.every((video) => Math.abs(video.volume - 0.35) < 0.001);`
+      ),
+      'guest volume slider control'
+    );
+
+    await waitFor(
+      hostTab,
+      rowExpression(
+        GUEST_NAME,
+        `const button = row && row.querySelector('button[data-host-action="mute"]');
+        if (!button || button.disabled) return false;
+        button.click();
+        return true;`
+      ),
+      'host mute action'
+    );
+    await waitForText(guestTab, 'mic-label', 'Unmute', 'guest muted mic label');
+    await waitFor(
+      hostTab,
+      rowExpression(
+        GUEST_NAME,
+        `const button = row && row.querySelector('button[data-host-action="mute"]');
+        return Boolean(button && button.disabled && button.textContent === 'Muted');`
+      ),
+      'host sees guest muted'
+    );
+
+    await waitFor(
+      hostTab,
+      rowExpression(
+        GUEST_NAME,
+        `const button = row && row.querySelector('button[data-host-action="remove"]');
+        if (!button) return false;
+        button.click();
+        return true;`
+      ),
+      'host remove action'
+    );
+    await waitFor(
+      guestTab,
+      `document.getElementById('lobby').hidden === false && document.querySelector('.lobby-message h1')?.textContent === 'You were removed from the room.'`,
+      'guest removal message'
+    );
+    await waitFor(hostTab, `!${rowHas(GUEST_NAME)}`, 'guest removed from host list');
+
+    await click(hostTab, 'host-unlock-btn');
+    await waitFor(
+      hostTab,
       `document.getElementById('host-lock-state').textContent === 'Open' && !document.getElementById('stage-url').value.includes('pass=')`,
       'unlocked state'
     );
 
-    await evaluate(
-      cdp,
-      `(() => {
-        const input = document.getElementById('mic-gain-input');
-        input.value = '150';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      `document.getElementById('mic-gain-value').textContent === '150%'`,
-      'mic gain label'
-    );
-    await evaluate(
-      cdp,
-      `(() => {
-        const input = document.getElementById('mic-gain-input');
-        input.value = '100';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      `document.getElementById('mic-gain-value').textContent === '100%'`,
-      'mic gain reset'
-    );
+    await setInput(hostTab, 'mic-gain-input', '150');
+    await waitForText(hostTab, 'mic-gain-value', '150%', 'mic gain label');
+    await setInput(hostTab, 'mic-gain-input', '100');
+    await waitForText(hostTab, 'mic-gain-value', '100%', 'mic gain reset');
 
     await sleep(300);
     assert.deepEqual(errors, [], `Browser errors:\n${errors.join('\n')}`);
     console.log(
-      'Browser smoke test passed: room checks, preview, join, host lock, microphone gain.'
+      'Browser smoke test passed: room checks, preview, host join, lock, guest passcode join, volume slider, host mute/remove, microphone gain.'
     );
   } catch (error) {
     if (errors.length > 0) {
@@ -419,7 +484,8 @@ async function main() {
     }
     throw error;
   } finally {
-    if (cdp) cdp.close();
+    if (guestTab) guestTab.close();
+    if (hostTab) hostTab.close();
     if (browser) await stopProcess(browser);
     if (server) await stopProcess(server.child);
     if (userDataDir) {

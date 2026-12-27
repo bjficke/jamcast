@@ -186,4 +186,4 @@ npm test
 npm run test:browser
 ```
 
-`npm test` runs the server tests. `npm run test:browser` starts a local server and a headless Chrome or Edge browser, then checks the lobby connection check, camera preview, join, host lock, and mic gain. Set `CHROME_PATH` if the browser is not in a default location. GitHub Actions runs both checks on each push to `main` and on pull requests.
+`npm test` runs the server tests. `npm run test:browser` starts a local server and a headless Chrome or Edge browser, then opens a host tab and a guest tab. It checks the lobby connection check, camera preview, host join, room lock, passcode join, the per-person volume slider, host mute and remove, and mic gain. Set `CHROME_PATH` if the browser is not in a default location. GitHub Actions runs both checks on each push to `main` and on pull requests.
