@@ -115,14 +115,18 @@ function connect(base) {
   });
 }
 
-function join(socket, roomId, profile) {
+function request(socket, event, payload) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Join acknowledgement timed out.')), 5000);
-    socket.emit('join', { roomId, profile }, (response) => {
+    const timer = setTimeout(() => reject(new Error(`${event} acknowledgement timed out.`)), 5000);
+    socket.emit(event, payload, (response) => {
       clearTimeout(timer);
       resolve(response);
     });
   });
+}
+
+function join(socket, roomId, profile, options = {}) {
+  return request(socket, 'join', { roomId, profile, ...options });
 }
 
 function waitForEvent(socket, event, predicate) {
@@ -151,12 +155,18 @@ function disconnectAll(sockets) {
   }
 }
 
-async function createRoom(base) {
+async function createRoomData(base) {
   const response = await fetch(`${base}/api/rooms`, { method: 'POST' });
   assert.strictEqual(response.status, 201);
   const data = await response.json();
   assert.match(data.code, /^[A-Z0-9]{6}$/);
-  return data.code;
+  assert.strictEqual(typeof data.hostKey, 'string');
+  assert.ok(data.hostKey.length >= 16);
+  return data;
+}
+
+async function createRoom(base) {
+  return (await createRoomData(base)).code;
 }
 
 async function getJson(url) {
@@ -173,13 +183,15 @@ const musician = (name) => ({
   camOff: true,
 });
 
-const viewer = (name) => ({
+const viewerProfile = (name) => ({
   name,
   instrument: 'Stage view',
   role: 'viewer',
   micMuted: true,
   camOff: true,
 });
+
+const viewer = viewerProfile;
 
 test('same-socket rejoin works in a full room and does not return the caller', async () => {
   await withServer({}, async ({ base }) => {
@@ -284,6 +296,95 @@ test('room limits: 16 peers allowed, extra viewers and musicians rejected', asyn
       const allowed = await join(blockedMusician, roomId, musician('Fits'));
       assert.strictEqual(allowed.ok, true);
       assert.strictEqual(allowed.peers.length, 15);
+    } finally {
+      disconnectAll(sockets);
+    }
+  });
+});
+
+test('room lock and host controls work for the host only', async () => {
+  await withServer({}, async ({ base }) => {
+    const sockets = [];
+    try {
+      const { code: roomId, hostKey } = await createRoomData(base);
+      const host = await connect(base);
+      const guest = await connect(base);
+      sockets.push(host, guest);
+
+      const hostJoin = await join(host, roomId, musician('Host'), { hostKey });
+      assert.strictEqual(hostJoin.ok, true);
+      assert.strictEqual(hostJoin.host, true);
+      assert.strictEqual(hostJoin.locked, false);
+
+      const guestJoin = await join(guest, roomId, musician('Guest'));
+      assert.strictEqual(guestJoin.ok, true);
+      assert.strictEqual(guestJoin.host, false);
+      const guestId = guest.id;
+
+      const guestLock = await request(guest, 'lock-room', { passcode: '1234' });
+      assert.strictEqual(guestLock.ok, false);
+      assert.match(guestLock.error, /Only the room host/);
+
+      const shortLock = await request(host, 'lock-room', { passcode: '123' });
+      assert.strictEqual(shortLock.ok, false);
+      assert.match(shortLock.error, /4 to 32/);
+
+      const access = waitForEvent(guest, 'room-access', (payload) => payload.locked === true);
+      const locked = await request(host, 'lock-room', { passcode: '1234' });
+      assert.strictEqual(locked.ok, true);
+      assert.strictEqual(locked.locked, true);
+      assert.deepStrictEqual(await access, { locked: true, passcode: '1234' });
+
+      const newcomer = await connect(base);
+      sockets.push(newcomer);
+      const noPass = await join(newcomer, roomId, musician('No pass'));
+      assert.strictEqual(noPass.ok, false);
+      assert.match(noPass.error, /locked/);
+
+      const wrongPass = await join(newcomer, roomId, musician('Wrong pass'), { passcode: '0000' });
+      assert.strictEqual(wrongPass.ok, false);
+
+      const withPass = await join(newcomer, roomId, musician('With pass'), { passcode: '1234' });
+      assert.strictEqual(withPass.ok, true);
+      assert.strictEqual(withPass.host, false);
+
+      const viewer = await connect(base);
+      sockets.push(viewer);
+      const viewerNoPass = await join(viewer, roomId, viewerProfile('OBS'));
+      assert.strictEqual(viewerNoPass.ok, false);
+      const viewerWithPass = await join(viewer, roomId, viewerProfile('OBS'), { passcode: '1234' });
+      assert.strictEqual(viewerWithPass.ok, true);
+
+      const guestMute = await request(guest, 'moderate', { action: 'mute', targetId: newcomer.id });
+      assert.strictEqual(guestMute.ok, false);
+      assert.match(guestMute.error, /Only the room host/);
+
+      const moderated = waitForEvent(guest, 'moderated', (payload) => payload.action === 'mute');
+      const updated = waitForEvent(newcomer, 'peer-updated', (payload) =>
+        payload.peer.id === guestId && payload.peer.micMuted === true
+      );
+      const muted = await request(host, 'moderate', { action: 'mute', targetId: guestId });
+      assert.strictEqual(muted.ok, true);
+      const moderatedEvent = await moderated;
+      assert.strictEqual(moderatedEvent.action, 'mute');
+      assert.strictEqual((await updated).peer.micMuted, true);
+
+      const removed = waitForEvent(guest, 'removed', () => true);
+      const left = waitForEvent(newcomer, 'peer-left', (payload) => payload.id === guestId);
+      const removeResult = await request(host, 'moderate', { action: 'remove', targetId: guestId });
+      assert.strictEqual(removeResult.ok, true);
+      await removed;
+      await left;
+
+      const unlock = await request(host, 'lock-room', { passcode: '' });
+      assert.strictEqual(unlock.ok, true);
+      assert.strictEqual(unlock.locked, false);
+
+      const afterUnlock = await connect(base);
+      sockets.push(afterUnlock);
+      const openJoin = await join(afterUnlock, roomId, musician('Open'));
+      assert.strictEqual(openJoin.ok, true);
+      assert.strictEqual(openJoin.locked, false);
     } finally {
       disconnectAll(sockets);
     }

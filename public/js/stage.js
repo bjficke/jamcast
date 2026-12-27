@@ -23,6 +23,7 @@ const els = {
 
 const params = new URLSearchParams(window.location.search);
 const roomId = (params.get('room') || '').trim().toUpperCase();
+const passcode = params.get('pass') || '';
 
 const state = {
   client: null,
@@ -306,6 +307,7 @@ async function boot() {
       camOff: true,
     },
     iceServers,
+    passcode,
   });
   state.client = client;
 
@@ -320,6 +322,12 @@ async function boot() {
 
   client.addEventListener('joined', () => {
     render();
+  });
+
+  client.addEventListener('removed', (event) => {
+    const detail = event.detail || {};
+    const message = detail.message || 'The host removed this stage view.';
+    showFatal('Stage view removed.', `${message} Copy a fresh stage link from the room.`);
   });
 
   client.addEventListener('room-error', (event) => {

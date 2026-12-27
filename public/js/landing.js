@@ -53,10 +53,18 @@ async function startRoom(button) {
     if (!response.ok) throw new Error('Room request failed.');
     const data = await response.json();
     if (!data.code) throw new Error('No room code in the response.');
+    try {
+      window.sessionStorage.setItem(
+        `jamcast.host.${data.code}`,
+        String(data.hostKey || '')
+      );
+    } catch (error) {
+      // Private browsing can block storage. The room still works without host controls.
+    }
     window.location.href = roomUrl(data.code);
   } catch (error) {
     setButtonLoading(button, false);
-    setJoinError('Could not open a room. Check your connection and try again.');
+    setJoinError('Could not open a room. The free server may be waking up. Wait about a minute and try again.');
   }
 }
 
@@ -98,7 +106,7 @@ joinForm.addEventListener('submit', async (event) => {
     }
     window.location.href = roomUrl(code);
   } catch (error) {
-    setJoinError('Could not check the room right now. Try again.');
+    setJoinError('Could not check the room right now. The free server may be waking up. Wait about a minute and try again.');
   } finally {
     setButtonLoading(submitButton, false);
   }

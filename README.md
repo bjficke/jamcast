@@ -39,7 +39,11 @@ node server.js --port 4000
 - **Camera off:** the stage keeps your audio playing and shows a tile with your initials. Video does not need to be on to perform.
 - **Transparent overlay:** add `&bg=transparent` to the stage link to hide the stage background and header. This is useful when you want the performer tiles over another OBS scene.
 - **Stage preview:** the **Preview stage** button opens the same feed in a browser tab. It counts as one viewer. Close old preview tabs when you are done.
+- **Room lock:** the host can set a 4–32 character passcode in **Host controls**. Guests and stage views need the passcode to enter. The host stays in with the host key saved in this browser tab.
+- **Host controls:** the host can mute a musician or remove a musician or stage view from the room.
+- **Audio controls:** use the **Mic gain** slider in **Settings** to change your microphone level locally. Use each performer's volume slider in the sidebar to change how loud they play on this device.
 - **Reconnect:** if the room connection drops, the page reconnects by itself and rebuilds the peer connections.
+- **Wake and restart:** the free Render plan can sleep. The lobby shows a wake message while it waits for the server. If the server restarts, old rooms close and the page shows a message with a link to start a new room.
 
 ## Put JamCast online for other homes
 
@@ -64,9 +68,10 @@ If you do not want to use a Blueprint, make a **Web Service** by hand with the s
 
 Notes:
 
-- The free Render plan sleeps after a period with no visitors. The first page load after that can take about a minute. Use a paid instance if the room must be ready at once.
+- The free Render plan sleeps after a period with no visitors. The first page load after that can take about a minute. The lobby shows a wake message while it waits. Use a paid instance if the room must be ready at once.
 - Render is the web and signaling host. It is not a TURN relay. Set up TURN below if players use strict networks.
-- A server restart or redeploy clears all rooms. Create a new room after a deploy.
+- A server restart or redeploy clears all rooms. The room page shows a message when the room is gone. Create a new room after a deploy.
+- `autoDeployTrigger: checksPass` tells Render to deploy only after the GitHub checks pass. Push a commit with checks, or start a manual deploy from Render.
 - `npm start` forces port 3000 for local use. Hosts should run `node server.js` so the app uses the `PORT` value from the host.
 
 ### Use another host or your own server
@@ -169,4 +174,16 @@ public/js/icons.js     Inline SVG icons
 public/js/ui.js        Shared name colors, initials, and glow colors
 public/css/            Base, landing, room, and stage styles
 public/assets/         Landing page photo
+test/server.test.js    Server and signaling tests
+test/browser.test.js   Headless browser smoke test (needs Chrome or Edge)
+.github/workflows/     Automatic checks for GitHub Actions
 ```
+
+## Run the checks
+
+```bash
+npm test
+npm run test:browser
+```
+
+`npm test` runs the server tests. `npm run test:browser` starts a local server and a headless Chrome or Edge browser, then checks the lobby connection check, camera preview, join, host lock, and mic gain. Set `CHROME_PATH` if the browser is not in a default location. GitHub Actions runs both checks on each push to `main` and on pull requests.

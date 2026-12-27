@@ -71,11 +71,21 @@ function pickPeerFields(peer) {
 }
 
 export class RoomClient extends EventTarget {
-  constructor({ roomId, profile, iceServers = DEFAULT_ICE_SERVERS }) {
+  constructor({
+    roomId,
+    profile,
+    iceServers = DEFAULT_ICE_SERVERS,
+    passcode = '',
+    hostKey = '',
+  }) {
     super();
     this.roomId = String(roomId || '').toUpperCase();
     this.profile = { ...PEER_DEFAULTS, ...pickPeerFields(profile) };
     this.iceServers = iceServers && iceServers.length ? iceServers : DEFAULT_ICE_SERVERS;
+    this.passcode = String(passcode || '');
+    this.hostKey = String(hostKey || '');
+    this.isHost = false;
+    this.locked = false;
 
     /** @type {Map<string, object>} */
     this.peers = new Map();
@@ -145,6 +155,21 @@ export class RoomClient extends EventTarget {
         console.warn('[JamCast] Could not process a signal:', error);
       });
     });
+    socket.on('room-access', (payload) => {
+      const detail = {
+        locked: Boolean(payload && payload.locked),
+        passcode: String((payload && payload.passcode) || ''),
+      };
+      this.locked = detail.locked;
+      this.passcode = detail.passcode;
+      this.emit('access', detail);
+    });
+    socket.on('moderated', (payload) => this.emit('moderated', payload || {}));
+    socket.on('removed', (payload) => {
+      this.manualClose = true;
+      this.joined = false;
+      this.emit('removed', payload || {});
+    });
 
     this.emit('status', { state: 'connecting' });
     socket.connect();
@@ -164,6 +189,34 @@ export class RoomClient extends EventTarget {
     }
   }
 
+  setRoomLock(passcode) {
+    return this.hostRequest('lock-room', { passcode });
+  }
+
+  moderate(action, targetId) {
+    return this.hostRequest('moderate', { action, targetId });
+  }
+
+  hostRequest(event, payload) {
+    return new Promise((resolve, reject) => {
+      if (!this.socket || !this.socket.connected) {
+        reject(new Error('Not connected to the room.'));
+        return;
+      }
+      this.socket.timeout(5000).emit(event, payload, (error, response) => {
+        if (error) {
+          reject(new Error('The server did not answer.'));
+          return;
+        }
+        if (!response || !response.ok) {
+          reject(new Error((response && response.error) || 'The server refused that action.'));
+          return;
+        }
+        resolve(response);
+      });
+    });
+  }
+
   setLocalStream(stream) {
     this.localStream = stream || null;
     for (const peer of this.peers.values()) {
@@ -181,6 +234,8 @@ export class RoomClient extends EventTarget {
     const payload = {
       roomId: this.roomId,
       profile: pickPeerFields(this.profile),
+      passcode: this.passcode,
+      hostKey: this.hostKey,
     };
 
     this.socket.timeout(7000).emit('join', payload, (timeoutError, response) => {
@@ -195,6 +250,9 @@ export class RoomClient extends EventTarget {
       }
 
       this.joined = true;
+      this.isHost = Boolean(response.host);
+      this.locked = Boolean(response.locked);
+      if (typeof response.passcode === 'string') this.passcode = response.passcode;
       // Existing peers are listed here. The joiner waits for their offers, so
       // these entries only need their names and media state for now.
       for (const peer of response.peers || []) this.addPeerMeta(peer);

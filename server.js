@@ -34,7 +34,7 @@ const MAX_PEERS = 16;
 const EMPTY_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
 const ROOM_GC_INTERVAL_MS = 10 * 60 * 1000;
 
-/** @type {Map<string, {peers: Map<string, object>, createdAt: number}>} */
+/** @type {Map<string, {peers: Map<string, object>, createdAt: number, hostKey: string, hostId: string | null, passcode: string}>} */
 const rooms = new Map();
 
 const app = express();
@@ -69,8 +69,15 @@ function newRoomCode() {
 
 function createRoom() {
   const code = newRoomCode();
-  rooms.set(code, { peers: new Map(), createdAt: Date.now() });
-  return code;
+  const hostKey = crypto.randomBytes(18).toString('base64url');
+  rooms.set(code, {
+    peers: new Map(),
+    createdAt: Date.now(),
+    hostKey,
+    hostId: null,
+    passcode: '',
+  });
+  return { code, hostKey };
 }
 
 function cleanText(value, fallback, maxLength = 24) {
@@ -156,6 +163,7 @@ function leaveCurrentRoom(socket) {
   const room = rooms.get(code);
   if (room) {
     room.peers.delete(socket.id);
+    if (room.hostId === socket.id) room.hostId = null;
     socket.to(code).emit('peer-left', { id: socket.id });
   }
   socket.leave(code);
@@ -175,8 +183,8 @@ app.get('/api/config', (req, res) => {
 
 app.post('/api/rooms', (req, res) => {
   try {
-    const code = createRoom();
-    res.status(201).json({ code });
+    const { code, hostKey } = createRoom();
+    res.status(201).json({ code, hostKey });
   } catch (error) {
     res.status(500).json({ error: 'Could not create a room.' });
   }
@@ -224,6 +232,20 @@ io.on('connection', (socket) => {
       return;
     }
 
+    const suppliedPasscode =
+      payload && typeof payload.passcode === 'string' ? payload.passcode.trim() : '';
+    const suppliedHostKey =
+      payload && typeof payload.hostKey === 'string' ? payload.hostKey : '';
+    const isHost = Boolean(suppliedHostKey && suppliedHostKey === room.hostKey);
+
+    if (room.passcode && !isHost && suppliedPasscode !== room.passcode) {
+      reply({
+        ok: false,
+        error: 'This room is locked. Enter the room passcode.',
+      });
+      return;
+    }
+
     const profile = sanitizeProfile(payload && payload.profile);
     const existingPeers = Array.from(room.peers.values()).filter(
       (peer) => peer.id !== socket.id
@@ -258,11 +280,88 @@ io.on('connection', (socket) => {
 
     const peer = { id: socket.id, ...profile };
     room.peers.set(peer.id, peer);
+    if (isHost) room.hostId = socket.id;
     socket.data.roomId = code;
     socket.join(code);
 
-    reply({ ok: true, peers: existingPeers });
+    reply({
+      ok: true,
+      peers: existingPeers,
+      host: isHost,
+      locked: Boolean(room.passcode),
+      passcode: room.passcode,
+    });
     socket.to(code).emit('peer-joined', { peer });
+  });
+
+  socket.on('lock-room', (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    const code = socket.data.roomId;
+    const room = code ? rooms.get(code) : null;
+    if (!room || room.hostId !== socket.id) {
+      reply({ ok: false, error: 'Only the room host can change the lock.' });
+      return;
+    }
+
+    const passcode =
+      payload && typeof payload.passcode === 'string' ? payload.passcode.trim() : '';
+    if (passcode && (passcode.length < 4 || passcode.length > 32)) {
+      reply({ ok: false, error: 'Use a passcode with 4 to 32 characters.' });
+      return;
+    }
+
+    room.passcode = passcode;
+    io.to(code).emit('room-access', { locked: Boolean(passcode), passcode });
+    reply({ ok: true, locked: Boolean(passcode) });
+  });
+
+  socket.on('moderate', (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    const code = socket.data.roomId;
+    const room = code ? rooms.get(code) : null;
+    const current = room ? room.peers.get(socket.id) : null;
+    if (!room || !current || room.hostId !== socket.id) {
+      reply({ ok: false, error: 'Only the room host can do that.' });
+      return;
+    }
+
+    const action = payload && payload.action;
+    const targetId = String((payload && payload.targetId) || '');
+    if (!targetId || targetId === socket.id) {
+      reply({ ok: false, error: 'Choose another person in the room.' });
+      return;
+    }
+    const target = room.peers.get(targetId);
+    if (!target) {
+      reply({ ok: false, error: 'That person is no longer in the room.' });
+      return;
+    }
+
+    if (action === 'mute') {
+      target.micMuted = true;
+      io.to(code).emit('peer-updated', { peer: { id: targetId, ...target } });
+      io.to(targetId).emit('moderated', { action: 'mute' });
+      reply({ ok: true });
+      return;
+    }
+
+    if (action === 'remove') {
+      reply({ ok: true });
+      io.to(targetId).emit('removed', {
+        message: 'The host removed this connection from the room.',
+      });
+      const targetSocket = io.sockets.sockets.get(targetId);
+      if (targetSocket) {
+        leaveCurrentRoom(targetSocket);
+        targetSocket.disconnect(true);
+      } else {
+        room.peers.delete(targetId);
+        socket.to(code).emit('peer-left', { id: targetId });
+      }
+      return;
+    }
+
+    reply({ ok: false, error: 'Unknown host action.' });
   });
 
   socket.on('profile', (patch) => {

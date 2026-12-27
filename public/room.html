@@ -66,6 +66,13 @@
             <label class="field-label" for="mic-select">Microphone</label>
             <select class="select" id="mic-select" disabled></select>
           </div>
+          <div class="field">
+            <div class="field-label field-label-row">
+              <label for="mic-gain-input">Mic gain</label>
+              <span class="field-value" id="mic-gain-value">100%</span>
+            </div>
+            <input class="range-input" id="mic-gain-input" type="range" min="0" max="200" step="5" value="100">
+          </div>
           <p class="settings-note"><span data-icon="headphones"></span><span>Changes apply right away. Use headphones so nobody hears an echo.</span></p>
         </div>
 
@@ -114,6 +121,20 @@
           <span data-icon="info"></span>
           <span>Invite links work only on this computer while JamCast runs on localhost. Put JamCast on a public HTTPS address so your band can join from other homes.</span>
         </p>
+      </section>
+
+      <section class="side-card" id="host-card" hidden>
+        <div class="side-card-head">
+          <h2><span data-icon="lock"></span> Host controls</h2>
+          <span class="side-kicker" id="host-lock-state">Open</span>
+        </div>
+        <p class="side-intro">Set a passcode to stop new people from joining. People already inside stay.</p>
+        <div class="host-lock-row">
+          <label class="sr-only" for="host-passcode">Room passcode</label>
+          <input class="url-field" id="host-passcode" type="text" maxlength="32" placeholder="Room passcode (4+ characters)" autocomplete="off">
+          <button class="btn btn-ghost btn-sm" id="host-lock-btn" type="button">Lock room</button>
+        </div>
+        <button class="btn btn-ghost btn-sm host-unlock-btn" id="host-unlock-btn" type="button" hidden>Unlock room</button>
       </section>
 
       <section class="side-card">
@@ -205,6 +226,11 @@
             <div class="field">
               <label class="field-label" for="name-input">Your name</label>
               <input class="input" id="name-input" name="name" type="text" maxlength="24" placeholder="e.g. Maya" autocomplete="nickname" required>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="passcode-input">Room passcode <span class="field-hint">(only if the room is locked)</span></label>
+              <input class="input" id="passcode-input" name="passcode" type="password" maxlength="32" placeholder="Leave empty for an open room" autocomplete="off">
             </div>
 
             <div class="field-row">

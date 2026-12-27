@@ -48,6 +48,8 @@ const els = {
   settingsClose: $('settings-close'),
   cameraSelect: $('camera-select'),
   micSelect: $('mic-select'),
+  micGainInput: $('mic-gain-input'),
+  micGainValue: $('mic-gain-value'),
 
   checkModeBadge: $('check-mode-badge'),
   checkPreview: $('check-preview'),
@@ -84,6 +86,13 @@ const els = {
   modeInput: $('mode-input'),
   joinBtn: $('join-btn'),
   lobbyError: $('lobby-error'),
+  passcodeInput: $('passcode-input'),
+
+  hostCard: $('host-card'),
+  hostLockState: $('host-lock-state'),
+  hostPasscode: $('host-passcode'),
+  hostLockBtn: $('host-lock-btn'),
+  hostUnlockBtn: $('host-unlock-btn'),
 
   toast: $('toast'),
 };
@@ -107,6 +116,11 @@ const state = {
   switchingDevice: false,
   inviteUrl: '',
   stageUrl: '',
+  hostKey: '',
+  roomPasscode: '',
+  peerVolumes: new Map(),
+  micAudio: null,
+  micGain: 1,
   preview: {
     runId: 0,
     active: false,
@@ -211,6 +225,22 @@ function updateEnvironmentNotice() {
   }
 }
 
+function readHostKey(roomCode) {
+  try {
+    return window.sessionStorage.getItem(`jamcast.host.${roomCode}`) || '';
+  } catch (error) {
+    return '';
+  }
+}
+
+function updateStageUrl() {
+  const url = new URL('stage.html', window.location.href);
+  url.searchParams.set('room', state.roomId);
+  if (state.roomPasscode) url.searchParams.set('pass', state.roomPasscode);
+  state.stageUrl = url.href;
+  els.stageUrl.value = state.stageUrl;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Lobby                                                                      */
 /* -------------------------------------------------------------------------- */
@@ -223,6 +253,7 @@ function setJoinBusy(busy, mode = els.modeInput.value) {
   state.joining = busy;
   els.joinBtn.disabled = busy;
   els.nameInput.disabled = busy;
+  els.passcodeInput.disabled = busy;
   els.instrumentInput.disabled = busy;
   els.modeInput.disabled = busy;
   els.checkStartBtn.disabled =
@@ -242,7 +273,7 @@ function setJoinBusy(busy, mode = els.modeInput.value) {
   }
 }
 
-function showLobbyMessage(title, text) {
+function showLobbyMessage(title, text, { retry = false } = {}) {
   if (els.lobbyContent) els.lobbyContent.remove();
   els.lobbyCard.classList.add('is-message');
 
@@ -260,12 +291,24 @@ function showLobbyMessage(title, text) {
   paragraph.className = 'lobby-lead';
   paragraph.textContent = text;
 
+  const actions = document.createElement('div');
+  actions.className = 'lobby-message-actions';
+  if (retry) {
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'btn btn-outline';
+    retryBtn.textContent = 'Try again';
+    retryBtn.addEventListener('click', () => window.location.reload());
+    actions.append(retryBtn);
+  }
+
   const link = document.createElement('a');
   link.className = 'btn btn-primary';
   link.href = './';
   link.innerHTML = `${icon('arrowRight')}<span>Back to home</span>`;
+  actions.append(link);
 
-  wrap.append(iconWrap, heading, paragraph, link);
+  wrap.append(iconWrap, heading, paragraph, actions);
   els.lobbyCard.append(wrap);
 }
 
@@ -380,6 +423,7 @@ async function acquireMedia(mode) {
 }
 
 function stopLocalStream() {
+  teardownMicGain();
   if (!state.localStream) return;
   state.localStream.getTracks().forEach((track) => track.stop());
   state.localStream = null;
@@ -399,7 +443,9 @@ function cleanupClientAndMedia() {
     tile.video.srcObject = null;
   });
   state.tileEls.clear();
+  state.peerVolumes.clear();
   els.grid.replaceChildren();
+  els.hostCard.hidden = true;
   state.joined = false;
 }
 
@@ -425,6 +471,7 @@ async function handleJoinSubmit(event) {
   const name = els.nameInput.value.replace(/\s+/g, ' ').trim().slice(0, 24);
   const instrument = els.instrumentInput.value;
   const mode = els.modeInput.value;
+  const passcode = els.passcodeInput.value.trim();
 
   if (!name) {
     setLobbyError('Add your name so your band knows who is playing.');
@@ -472,7 +519,10 @@ async function handleJoinSubmit(event) {
     roomId: state.roomId,
     profile,
     iceServers: await fetchIceServers(),
+    passcode,
+    hostKey: state.hostKey,
   });
+  state.roomPasscode = passcode;
   state.client = client;
   client.setLocalStream(stream);
   attachClientEvents(client);
@@ -502,7 +552,9 @@ async function handleJoinSubmit(event) {
     cleanupClientAndMedia();
     stopCheckPreview();
     setJoinBusy(false);
-    setLobbyError(error.message || 'Could not join the room. Try again.');
+    const message = error.message || 'Could not join the room. Try again.';
+    setLobbyError(message);
+    if (/passcode/i.test(message)) els.passcodeInput.focus();
     return;
   }
 
@@ -1024,6 +1076,9 @@ function attachClientEvents(client) {
     state.pendingJoin = null;
     const firstJoin = !state.joined;
     state.joined = true;
+    state.roomPasscode = client.passcode || '';
+    updateStageUrl();
+    renderHostUi();
 
     setControlsEnabled(true);
     renderAll();
@@ -1044,6 +1099,29 @@ function attachClientEvents(client) {
     if (detail.state) setStatus(detail.state);
   });
 
+  client.addEventListener('access', (event) => {
+    const detail = event.detail || {};
+    state.roomPasscode = detail.passcode || '';
+    updateStageUrl();
+    renderHostUi();
+  });
+
+  client.addEventListener('moderated', (event) => {
+    if (!state.joined || !event.detail || event.detail.action !== 'mute') return;
+    const track = liveTrack('audio');
+    if (track) track.enabled = false;
+    syncProfileFromStream();
+    toast('The host muted your microphone.', 'error');
+  });
+
+  client.addEventListener('removed', (event) => {
+    const detail = event.detail || {};
+    endRoom(
+      'You were removed from the room.',
+      detail.message || 'The host removed this connection. Ask the host for a new invite if needed.'
+    );
+  });
+
   client.addEventListener('room-error', (event) => {
     const message = (event.detail && event.detail.message) || 'Room error.';
     if (state.pendingJoin) {
@@ -1052,8 +1130,22 @@ function attachClientEvents(client) {
       pending.reject(new Error(message));
       return;
     }
+    if (state.joined && /not found|closed/i.test(message)) {
+      endRoom(
+        'This room has ended.',
+        'The server restarted or went to sleep, so this room closed. Go back home and start a new room, then share the new link.'
+      );
+      return;
+    }
     toast(message, 'error');
   });
+}
+
+function endRoom(title, text) {
+  cleanupClientAndMedia();
+  setControlsEnabled(false);
+  els.lobby.hidden = false;
+  showLobbyMessage(title, text);
 }
 
 function setControlsEnabled(enabled) {
@@ -1209,6 +1301,8 @@ function updateTile(tile, entry) {
     }
   }
 
+  if (!entry.isLocal) tile.video.volume = peerVolume(entry.key);
+
   tile.avatar.textContent = initialsFor(entry.name);
   tile.nameText.textContent = entry.name;
   tile.youTag.hidden = !entry.isLocal;
@@ -1222,6 +1316,24 @@ function updateTile(tile, entry) {
   } else if (entry.isLocal && entry.camOff) {
     tile.note.textContent = 'Camera off';
   }
+}
+
+function peerVolume(peerId) {
+  const value = state.peerVolumes.get(peerId);
+  return typeof value === 'number' ? value : 1;
+}
+
+function applyPeerVolumes() {
+  for (const [key, tile] of state.tileEls.entries()) {
+    if (key === 'local') continue;
+    tile.video.volume = peerVolume(key);
+  }
+}
+
+function setPeerVolume(peerId, volume) {
+  const next = Math.min(1, Math.max(0, Number(volume) || 0));
+  state.peerVolumes.set(peerId, next);
+  applyPeerVolumes();
 }
 
 function renderGrid() {
@@ -1257,6 +1369,7 @@ function renderGrid() {
 
 function renderCast(entries) {
   els.performerList.replaceChildren();
+  const isHost = Boolean(state.client && state.client.isHost);
 
   for (const entry of entries) {
     const row = document.createElement('div');
@@ -1287,6 +1400,49 @@ function renderCast(entries) {
     instrument.textContent = entry.instrument;
     info.append(name, instrument);
 
+    if (!entry.isLocal) {
+      const tools = document.createElement('div');
+      tools.className = 'performer-tools';
+
+      const volume = document.createElement('input');
+      volume.type = 'range';
+      volume.className = 'peer-volume';
+      volume.min = '0';
+      volume.max = '100';
+      volume.step = '5';
+      volume.value = String(Math.round(peerVolume(entry.key) * 100));
+      volume.setAttribute('aria-label', `Volume for ${entry.name}`);
+      volume.title = `Volume for ${entry.name}`;
+      volume.addEventListener('input', () => {
+        setPeerVolume(entry.key, Number(volume.value) / 100);
+      });
+      tools.append(volume);
+
+      if (isHost) {
+        const mute = document.createElement('button');
+        mute.type = 'button';
+        mute.className = 'host-action';
+        mute.dataset.hostAction = 'mute';
+        mute.dataset.peerId = entry.key;
+        mute.textContent = entry.micMuted ? 'Muted' : 'Mute';
+        mute.disabled = Boolean(entry.micMuted);
+        mute.title = entry.micMuted
+          ? `${entry.name} is already muted`
+          : `Mute ${entry.name}`;
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'host-action';
+        remove.dataset.hostAction = 'remove';
+        remove.dataset.peerId = entry.key;
+        remove.textContent = 'Remove';
+        remove.title = `Remove ${entry.name} from the room`;
+        tools.append(mute, remove);
+      }
+
+      info.append(tools);
+    }
+
     const mic = document.createElement('span');
     mic.className = `performer-mic ${entry.micMuted ? 'is-off' : 'is-on'}`;
     mic.title = entry.micMuted ? 'Mic muted' : 'Mic on';
@@ -1297,14 +1453,33 @@ function renderCast(entries) {
     els.performerList.append(row);
   }
 
-  const viewers = state.client
-    ? state.client.getPeers().filter((peer) => peer.role === 'viewer').length
-    : 0;
-  els.viewerCount.hidden = viewers === 0;
-  if (viewers > 0) {
-    els.viewerCount.innerHTML = `${icon('eye')}<span>${viewers} ${
-      viewers === 1 ? 'viewer is' : 'viewers are'
-    } watching the stage</span>`;
+  const allPeers = state.client ? state.client.getPeers() : [];
+  const viewers = allPeers.filter((peer) => peer.role === 'viewer');
+  els.viewerCount.replaceChildren();
+  els.viewerCount.hidden = viewers.length === 0;
+  if (viewers.length > 0) {
+    const eye = document.createElement('span');
+    eye.innerHTML = icon('eye');
+    const label = document.createElement('span');
+    label.textContent = `${viewers.length} ${
+      viewers.length === 1 ? 'viewer is' : 'viewers are'
+    } watching the stage`;
+    els.viewerCount.append(eye, label);
+    if (isHost) {
+      const actions = document.createElement('span');
+      actions.className = 'viewer-actions';
+      for (const viewer of viewers) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'host-action';
+        button.dataset.hostAction = 'remove';
+        button.dataset.peerId = viewer.id;
+        button.textContent = `Remove ${viewer.name}`;
+        button.title = `Remove ${viewer.name} from the stage views`;
+        actions.append(button);
+      }
+      els.viewerCount.append(actions);
+    }
   }
 
   els.performerBadge.textContent = String(entries.length);
@@ -1312,6 +1487,75 @@ function renderCast(entries) {
     entries.length === 0
       ? 'No performers yet'
       : `${entries.length} ${entries.length === 1 ? 'performer' : 'performers'} connected`;
+}
+
+function renderHostUi() {
+  const host = Boolean(state.client && state.client.isHost);
+  els.hostCard.hidden = !host;
+  if (!host) return;
+
+  const locked = Boolean(state.client.locked || state.roomPasscode);
+  els.hostLockState.textContent = locked ? 'Locked' : 'Open';
+  els.hostLockBtn.textContent = locked ? 'Change passcode' : 'Lock room';
+  els.hostUnlockBtn.hidden = !locked;
+  els.hostPasscode.placeholder = locked
+    ? 'New passcode (4+ characters)'
+    : 'Room passcode (4+ characters)';
+}
+
+async function saveRoomLock() {
+  if (!state.client || !state.client.isHost) return;
+  const passcode = els.hostPasscode.value.trim();
+  if (passcode && passcode.length < 4) {
+    toast('Use a passcode with at least 4 characters.', 'error');
+    els.hostPasscode.focus();
+    return;
+  }
+  try {
+    await state.client.setRoomLock(passcode);
+    state.roomPasscode = passcode;
+    els.hostPasscode.value = '';
+    updateStageUrl();
+    renderHostUi();
+    toast(passcode ? 'Room locked. Share the passcode with your band.' : 'Room unlocked.');
+  } catch (error) {
+    toast(error.message || 'Could not change the room lock.', 'error');
+  }
+}
+
+async function unlockRoom() {
+  if (!state.client || !state.client.isHost) return;
+  try {
+    await state.client.setRoomLock('');
+    state.roomPasscode = '';
+    els.hostPasscode.value = '';
+    updateStageUrl();
+    renderHostUi();
+    toast('Room unlocked.');
+  } catch (error) {
+    toast(error.message || 'Could not unlock the room.', 'error');
+  }
+}
+
+async function handleHostAction(action, peerId, name) {
+  if (!state.client || !state.client.isHost || !peerId) return;
+  try {
+    await state.client.moderate(action, peerId);
+    if (action === 'mute') toast(`Muted ${name}.`);
+    if (action === 'remove') toast(`Removed ${name}.`);
+  } catch (error) {
+    toast(error.message || 'Could not do that.', 'error');
+  }
+}
+
+function handleHostActionClick(event) {
+  const button = event.target.closest('button[data-host-action]');
+  if (!button || !state.client || !state.client.isHost) return;
+  const action = button.dataset.hostAction;
+  const peerId = button.dataset.peerId;
+  if (!action || !peerId) return;
+  const peer = state.client.getPeers().find((candidate) => candidate.id === peerId);
+  handleHostAction(action, peerId, peer ? peer.name : 'that person');
 }
 
 function updateDock() {
@@ -1362,6 +1606,79 @@ function liveTrack(kind) {
   );
 }
 
+function setMicGainValue(percent) {
+  const safe = Number.isFinite(percent) ? Math.min(200, Math.max(0, percent)) : 100;
+  state.micGain = safe / 100;
+  if (els.micGainInput) els.micGainInput.value = String(safe);
+  if (els.micGainValue) els.micGainValue.textContent = `${Math.round(safe)}%`;
+  if (state.micAudio) state.micAudio.gain.gain.value = state.micGain;
+}
+
+function teardownMicGain({ stopRaw = true } = {}) {
+  if (!state.micAudio) return;
+  const { context, raw } = state.micAudio;
+  state.micAudio = null;
+  if (stopRaw && raw) raw.stop();
+  try {
+    context.close().catch(() => {});
+  } catch (error) {
+    // The audio context may already be closed.
+  }
+}
+
+function buildMicGain(rawTrack) {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return rawTrack;
+  let context;
+  try {
+    context = new AudioContextClass();
+    const source = context.createMediaStreamSource(new MediaStream([rawTrack]));
+    const gain = context.createGain();
+    gain.gain.value = state.micGain;
+    const destination = context.createMediaStreamDestination();
+    source.connect(gain);
+    gain.connect(destination);
+    context.resume().catch(() => {});
+    const processed = destination.stream.getAudioTracks()[0];
+    processed.enabled = rawTrack.enabled;
+    state.micAudio = { context, source, gain, raw: rawTrack, track: processed };
+    return processed;
+  } catch (error) {
+    if (context) context.close().catch(() => {});
+    return rawTrack;
+  }
+}
+
+function handleMicInputEnded(rawTrack) {
+  if (!state.micAudio || state.micAudio.raw !== rawTrack) return;
+  teardownMicGain({ stopRaw: false });
+  if (state.localStream) {
+    for (const track of state.localStream
+      .getTracks()
+      .filter((candidate) => candidate.kind === 'audio')) {
+      state.localStream.removeTrack(track);
+      track.stop();
+    }
+  }
+  if (state.client) state.client.setLocalStream(state.localStream);
+  syncProfileFromStream();
+  refreshDevices().catch(() => {});
+  toast('Microphone disconnected. Reconnect it or choose another mic.', 'error');
+}
+
+function enableMicGainIfNeeded() {
+  if (state.micAudio || state.micGain === 1 || !state.localStream) return;
+  const raw = liveTrack('audio');
+  if (!raw) return;
+  const processed = buildMicGain(raw);
+  if (processed === raw) return;
+  state.localStream.removeTrack(raw);
+  state.localStream.addTrack(processed);
+  raw.addEventListener('ended', () => handleMicInputEnded(raw), { once: true });
+  if (state.client) state.client.setLocalStream(state.localStream);
+  syncProfileFromStream();
+}
+
 function syncProfileFromStream() {
   if (!state.client) return;
   const audio = liveTrack('audio');
@@ -1378,6 +1695,7 @@ function handleTrackEnded(track) {
     return;
   }
 
+  if (track.kind === 'audio') teardownMicGain();
   state.localStream.removeTrack(track);
   state.client.setLocalStream(state.localStream);
   syncProfileFromStream();
@@ -1420,8 +1738,20 @@ function installLocalTrack(kind, newTrack) {
     track.stop();
   }
 
-  state.localStream.addTrack(newTrack);
-  watchTrack(newTrack);
+  if (kind === 'audio' && state.micAudio) {
+    teardownMicGain();
+    const processed = buildMicGain(newTrack);
+    if (processed !== newTrack) {
+      newTrack.addEventListener('ended', () => handleMicInputEnded(newTrack), { once: true });
+      state.localStream.addTrack(processed);
+    } else {
+      state.localStream.addTrack(newTrack);
+      watchTrack(newTrack);
+    }
+  } else {
+    state.localStream.addTrack(newTrack);
+    watchTrack(newTrack);
+  }
   state.client.setLocalStream(state.localStream);
   syncProfileFromStream();
 }
@@ -1645,6 +1975,23 @@ function bindEvents() {
   });
 
   els.nameInput.addEventListener('input', () => setLobbyError(''));
+  els.passcodeInput.addEventListener('input', () => setLobbyError(''));
+
+  els.micGainInput.addEventListener('input', () => {
+    setMicGainValue(Number(els.micGainInput.value));
+    enableMicGainIfNeeded();
+  });
+
+  els.hostLockBtn.addEventListener('click', saveRoomLock);
+  els.hostUnlockBtn.addEventListener('click', unlockRoom);
+  els.hostPasscode.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      saveRoomLock();
+    }
+  });
+  els.performerList.addEventListener('click', handleHostActionClick);
+  els.viewerCount.addEventListener('click', handleHostActionClick);
 
   els.micBtn.addEventListener('click', toggleMic);
   els.camBtn.addEventListener('click', toggleCam);
@@ -1709,6 +2056,7 @@ function bindEvents() {
 async function init() {
   hydrateIcons();
   bindEvents();
+  setMicGainValue(Number(els.micGainInput.value));
   updateEnvironmentNotice();
 
   if (!ROOM_CODE_RE.test(roomId)) {
@@ -1721,15 +2069,13 @@ async function init() {
 
   els.headerCodeText.textContent = roomId;
   els.lobbyCode.textContent = roomId;
+  state.hostKey = readHostKey(roomId);
 
   state.inviteUrl = new URL('room.html', window.location.href);
   state.inviteUrl.searchParams.set('room', roomId);
   state.inviteUrl = state.inviteUrl.href;
 
-  state.stageUrl = new URL('stage.html', window.location.href);
-  state.stageUrl.searchParams.set('room', roomId);
-  state.stageUrl = state.stageUrl.href;
-  els.stageUrl.value = state.stageUrl;
+  updateStageUrl();
 
   if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     showLobbyMessage(
@@ -1739,6 +2085,13 @@ async function init() {
     return;
   }
 
+  els.checkDeviceStatus.textContent =
+    'Checking the room. The free server may take up to a minute to wake.';
+  const wakeTimer = window.setTimeout(() => {
+    els.checkDeviceStatus.textContent =
+      'Waking the server. The free Render plan can take up to a minute.';
+  }, 4000);
+
   try {
     const response = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`);
     if (!response.ok) throw new Error('Room check failed.');
@@ -1746,16 +2099,19 @@ async function init() {
     if (!data.exists) {
       showLobbyMessage(
         'We could not find that room.',
-        'The code may be wrong, or the room has closed. Ask your bandmate for a new code, or start a room of your own.'
+        'The code may be wrong, or the room closed after a server restart or sleep. Go back home to start a new room.'
       );
       return;
     }
   } catch (error) {
     showLobbyMessage(
       'Could not reach the room.',
-      'Check that the JamCast server is running and that you are connected, then try again.'
+      'The free Render server may be waking up. Wait about a minute, then try again. If the server restarted, the old room is gone, so start a new room.',
+      { retry: true }
     );
     return;
+  } finally {
+    window.clearTimeout(wakeTimer);
   }
 
   state.roomReady = true;
