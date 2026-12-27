@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0B0D12">
+  <title>JamCast room</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/room.css">
+</head>
+<body class="room-body">
+  <header class="app-header">
+    <a class="brand" href="./" aria-label="JamCast home">
+      <span class="brand-mark" data-brand></span>
+      <span class="brand-name">JamCast</span>
+    </a>
+
+    <div class="room-id">
+      <span class="room-word"><span data-icon="radio"></span> Room</span>
+      <button class="code-chip" id="header-code" type="button" title="Copy room code" aria-label="Copy room code">
+        <span id="header-code-text">------</span>
+        <span data-icon="copy"></span>
+      </button>
+    </div>
+
+    <div class="header-actions">
+      <span class="status-pill" id="status-pill" data-state="connecting" role="status" aria-live="polite">
+        <span class="status-dot"></span>
+        <span class="status-text" id="status-text">Not joined</span>
+      </span>
+      <button class="btn btn-ghost btn-sm" id="copy-invite-btn" type="button" title="Copy invite link" aria-label="Copy invite link" disabled>
+        <span data-icon="link"></span>
+        <span class="btn-label">Copy invite</span>
+      </button>
+      <button class="btn btn-danger btn-sm" id="leave-btn" type="button" title="Leave room" aria-label="Leave room">
+        <span data-icon="logout"></span>
+        <span class="btn-label">Leave</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="room-layout" id="room-main">
+    <section class="room-stage-card" aria-label="Green room">
+      <div class="stage-card-head">
+        <h1 class="stage-card-title"><span class="title-beacon"></span> Green room</h1>
+        <span class="stage-card-meta" id="performer-count">Not joined</span>
+      </div>
+
+      <div class="room-grid" id="room-grid" aria-live="polite"></div>
+
+      <div class="dock-wrap">
+        <div class="settings-popover" id="settings-popover" role="dialog" aria-label="Camera and microphone settings" hidden>
+          <div class="settings-head">
+            <h2><span data-icon="sliders"></span> Devices</h2>
+            <button class="icon-close" id="settings-close" type="button" aria-label="Close device settings"><span data-icon="x"></span></button>
+          </div>
+          <div class="field">
+            <label class="field-label" for="camera-select">Camera</label>
+            <select class="select" id="camera-select" disabled></select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="mic-select">Microphone</label>
+            <select class="select" id="mic-select" disabled></select>
+          </div>
+          <p class="settings-note"><span data-icon="headphones"></span><span>Changes apply right away. Use headphones so nobody hears an echo.</span></p>
+        </div>
+
+        <div class="control-dock" role="group" aria-label="Call controls">
+          <button class="control-btn" id="mic-btn" type="button" disabled aria-pressed="false" title="Mute microphone (M)">
+            <span class="control-icon" data-icon="mic"></span>
+            <span id="mic-label">Mute</span>
+            <span class="control-key" aria-hidden="true">M</span>
+          </button>
+          <button class="control-btn" id="cam-btn" type="button" disabled aria-pressed="false" title="Stop camera (V)">
+            <span class="control-icon" data-icon="video"></span>
+            <span id="cam-label">Stop camera</span>
+            <span class="control-key" aria-hidden="true">V</span>
+          </button>
+          <span class="dock-divider" aria-hidden="true"></span>
+          <button class="control-btn" id="settings-btn" type="button" disabled aria-expanded="false" aria-controls="settings-popover">
+            <span data-icon="sliders"></span>
+            <span>Devices</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="room-side" aria-label="Room tools">
+      <section class="side-card">
+        <div class="side-card-head">
+          <h2><span data-icon="monitor"></span> Stream with OBS</h2>
+          <span class="side-kicker">Stage feed</span>
+        </div>
+        <p class="side-intro">One browser source shows every musician. OBS sends it to Twitch, YouTube, or any platform.</p>
+
+        <ol class="obs-steps">
+          <li><span class="obs-step-num">1</span><span>In OBS, add a <strong>Browser Source</strong> with size <strong>1920 × 1080</strong>.</span></li>
+          <li><span class="obs-step-num">2</span><span>Paste the stage link. Turn on <strong>Control audio via OBS</strong> to hear and mix the room.</span></li>
+          <li><span class="obs-step-num">3</span><span>Add your <strong>Twitch or YouTube stream key</strong> in OBS, then click <strong>Start Streaming</strong>.</span></li>
+        </ol>
+
+        <label class="sr-only" for="stage-url">OBS Browser Source link</label>
+        <input class="url-field" id="stage-url" type="text" readonly value="">
+        <div class="side-actions">
+          <button class="btn btn-ghost" id="preview-stage-btn" type="button" disabled><span data-icon="external"></span>Preview stage</button>
+          <button class="btn btn-ghost" id="copy-stage-btn" type="button" disabled><span data-icon="link"></span>Copy link</button>
+        </div>
+
+        <p class="local-warning" id="local-warning" hidden>
+          <span data-icon="info"></span>
+          <span>Invite links work only on this computer while JamCast runs on localhost. Put JamCast on a public HTTPS address so your band can join from other homes.</span>
+        </p>
+      </section>
+
+      <section class="side-card">
+        <div class="side-card-head">
+          <h2><span data-icon="users"></span> In the room</h2>
+          <span class="side-kicker" id="performer-badge">0</span>
+        </div>
+        <div class="performer-list" id="performer-list"></div>
+        <p class="viewer-count" id="viewer-count" hidden></p>
+      </section>
+    </aside>
+  </main>
+
+  <div class="lobby" id="lobby">
+    <div class="lobby-card" id="lobby-card">
+      <div class="lobby-top">
+        <a class="lobby-back" href="./"><span data-icon="arrowRight"></span> Home</a>
+        <span class="lobby-code">Room <strong id="lobby-code">------</strong></span>
+      </div>
+
+      <div id="lobby-content">
+        <h1>Take your place in the room.</h1>
+        <p class="lobby-lead">Turn on your mic and camera, then join your band. Nothing is recorded. Media goes straight between browsers.</p>
+
+        <div class="lobby-grid">
+          <section class="check-card" aria-labelledby="check-title">
+            <div class="check-head">
+              <h2 id="check-title"><span data-icon="wave"></span> Join check</h2>
+              <span class="check-mode" id="check-mode-badge">Camera + mic</span>
+            </div>
+            <p class="check-intro">Test your camera, mic, speakers, and connection before you join. Your preview stays on this computer.</p>
+
+            <div class="check-preview" id="check-preview-wrap" data-state="idle">
+              <video class="check-preview-video" id="check-preview" autoplay muted playsinline></video>
+              <div class="check-preview-placeholder" id="check-placeholder">
+                <span class="check-placeholder-icon" id="check-placeholder-icon" data-icon="video"></span>
+                <span id="check-placeholder-text">Camera preview is off</span>
+              </div>
+              <span class="check-preview-tag" id="check-preview-tag" hidden>Local preview</span>
+            </div>
+
+            <p class="check-device-status" id="check-device-status" role="status" aria-live="polite">Start the check to test your camera, mic, and speakers.</p>
+
+            <button class="btn btn-outline check-start-btn" id="check-start-btn" type="button" disabled>
+              <span class="btn-icon" data-icon="video"></span>
+              <span class="btn-label">Start camera &amp; mic check</span>
+            </button>
+
+            <div class="check-meter-block">
+              <div class="check-meter-head">
+                <span class="check-label" id="mic-meter-label">Mic level</span>
+                <span class="check-value" id="check-mic-status" data-tone="">Not started</span>
+              </div>
+              <div class="level-meter" id="mic-meter" role="meter" aria-labelledby="mic-meter-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span class="level-meter-fill" id="mic-meter-fill"></span>
+              </div>
+            </div>
+
+            <div class="check-speaker">
+              <div class="check-speaker-copy">
+                <span class="check-label">Speakers</span>
+                <p class="check-speaker-note" id="check-speaker-note">Play a short tone to check your headphones or speakers.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="speaker-test-btn" type="button">
+                <span data-icon="volume"></span><span>Test speakers</span>
+              </button>
+            </div>
+
+            <div class="check-connection" aria-label="Connection check">
+              <div class="check-connection-head">
+                <h3>Connection check</h3>
+                <button class="check-link-btn" id="check-connection-btn" type="button">Check again</button>
+              </div>
+              <div class="check-row" id="check-server-row" data-tone="pending">
+                <span class="check-dot" aria-hidden="true"></span>
+                <span class="check-row-label">Server</span>
+                <span class="check-row-value" id="check-server-status">Checking…</span>
+              </div>
+              <div class="check-row" id="check-relay-row" data-tone="pending">
+                <span class="check-dot" aria-hidden="true"></span>
+                <span class="check-row-label">Media path</span>
+                <span class="check-row-value" id="check-relay-status">Checking…</span>
+              </div>
+              <p class="check-connection-note" id="check-connection-note" role="status" aria-live="polite">Checking the server and media path…</p>
+            </div>
+          </section>
+
+          <form id="join-room-form" class="lobby-form" novalidate>
+            <div class="field">
+              <label class="field-label" for="name-input">Your name</label>
+              <input class="input" id="name-input" name="name" type="text" maxlength="24" placeholder="e.g. Maya" autocomplete="nickname" required>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="instrument-input">Instrument or role</label>
+                <select class="select" id="instrument-input" name="instrument">
+                  <option value="Vocals">Vocals</option>
+                  <option value="Guitar">Guitar</option>
+                  <option value="Bass">Bass</option>
+                  <option value="Keys">Keys</option>
+                  <option value="Drums">Drums</option>
+                  <option value="Strings">Strings</option>
+                  <option value="Brass / Woodwind">Brass / Woodwind</option>
+                  <option value="Producer / DJ">Producer / DJ</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="mode-input">Join with</label>
+                <select class="select" id="mode-input" name="mode">
+                  <option value="full">Camera + mic</option>
+                  <option value="audio">Audio only</option>
+                </select>
+              </div>
+            </div>
+
+            <p class="field-error" id="lobby-error" role="alert" aria-live="polite"></p>
+
+            <div class="join-options">
+              <button class="btn btn-primary" id="join-btn" type="submit">
+                <span class="btn-icon" data-icon="video"></span>
+                <span class="btn-label">Join with camera &amp; mic</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <p class="lobby-note"><span data-icon="lock"></span><span>Your camera and mic go directly to the other people in the room. Use headphones to avoid feedback.</span></p>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="js/room.js"></script>
+</body>
+</html>

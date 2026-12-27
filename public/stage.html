@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07090D">
+  <title>JamCast stage</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/stage.css">
+</head>
+<body class="stage-body">
+  <div class="stage" id="stage">
+    <header class="stage-header">
+      <div class="stage-brand">
+        <span class="brand-mark" data-brand></span>
+        <span>JamCast</span>
+      </div>
+
+      <div class="stage-session">
+        <span class="stage-room">Room <strong id="stage-room-code">------</strong></span>
+        <span class="stage-session-sep" aria-hidden="true"></span>
+        <span class="stage-session-name">Live jam session</span>
+      </div>
+
+      <div class="stage-live" id="stage-live">
+        <span class="stage-live-dot"></span>
+        <span id="stage-live-label">STANDBY</span>
+        <span class="stage-timer" id="stage-timer">00:00</span>
+      </div>
+    </header>
+
+    <main class="stage-grid" id="stage-grid" aria-live="polite" hidden></main>
+
+    <section class="stage-empty" id="stage-empty">
+      <div class="stage-empty-icon" data-icon="radio"></div>
+      <h1 id="stage-empty-title">Waiting for the band…</h1>
+      <p id="stage-empty-text">Musicians appear here as soon as they join the room. Keep this browser source open in OBS.</p>
+      <div class="stage-empty-code" id="stage-empty-code">ROOM ------</div>
+    </section>
+  </div>
+
+  <button class="stage-sound-hint" id="stage-sound-hint" type="button" hidden>
+    <span data-icon="headphones"></span>
+    <span>Click anywhere to turn on stage audio</span>
+  </button>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="js/stage.js"></script>
+</body>
+</html>

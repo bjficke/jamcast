@@ -1,0 +1,27 @@
+{
+  "name": "jamcast",
+  "version": "1.0.0",
+  "description": "A browser room for musicians to play together and send a clean stage feed to OBS.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js --port 3000",
+    "dev": "node --watch server.js --port 3000",
+    "test": "node --test test/server.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "music",
+    "webrtc",
+    "obs",
+    "streaming"
+  ],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^4.22.3",
+    "socket.io": "^4.8.4"
+  }
+}

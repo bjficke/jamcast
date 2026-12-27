@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: jamcast
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
