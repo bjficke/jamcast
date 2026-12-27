@@ -365,6 +365,33 @@ async function main() {
     await waitFor(hostTab, `document.querySelector('.tile--local video') !== null`, 'local video tile');
     await waitFor(hostTab, `document.getElementById('host-card').hidden === false`, 'host controls');
 
+    await click(hostTab, 'settings-btn');
+    await waitFor(hostTab, `document.getElementById('settings-popover').hidden === false`, 'settings open');
+    await waitFor(hostTab, `document.getElementById('instrument-select').options.length > 1`, 'instrument device list');
+    await evaluate(
+      hostTab,
+      `(() => {
+        const select = document.getElementById('instrument-select');
+        const option = [...select.options].find((item) => item.value);
+        if (!option) return false;
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`
+    );
+    await waitForText(hostTab, 'toast', 'Instrument input changed.', 'instrument input on');
+    await evaluate(
+      hostTab,
+      `(() => {
+        const select = document.getElementById('instrument-select');
+        select.value = '';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`
+    );
+    await waitForText(hostTab, 'toast', 'Instrument input off.', 'instrument input off');
+    await click(hostTab, 'settings-close');
+
     await setInput(hostTab, 'host-passcode', PASSCODE);
     await click(hostTab, 'host-lock-btn');
     await waitForText(hostTab, 'host-lock-state', 'Locked', 'locked state');
@@ -400,6 +427,26 @@ async function main() {
     await waitFor(guestTab, `document.getElementById('lobby').hidden === true`, 'guest join');
     await waitForText(guestTab, 'status-text', 'In room', 'guest in-room status');
 
+    await click(guestTab, 'settings-btn');
+    await waitFor(
+      guestTab,
+      `document.getElementById('instrument-select').options.length > 1`,
+      'guest instrument device list'
+    );
+    await evaluate(
+      guestTab,
+      `(() => {
+        const select = document.getElementById('instrument-select');
+        const option = [...select.options].find((item) => item.value);
+        if (!option) return false;
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`
+    );
+    await waitForText(guestTab, 'toast', 'Instrument input changed.', 'guest instrument input on');
+    await click(guestTab, 'settings-close');
+
     await waitFor(hostTab, rowHas(GUEST_NAME), 'host sees guest');
     await waitFor(
       guestTab,
@@ -433,6 +480,12 @@ async function main() {
       'host mute action'
     );
     await waitForText(guestTab, 'mic-label', 'Unmute', 'guest muted mic label');
+    await waitForText(
+      guestTab,
+      'toast',
+      'The host muted your microphone and instrument input.',
+      'guest muted notice'
+    );
     await waitFor(
       hostTab,
       rowExpression(
@@ -476,7 +529,7 @@ async function main() {
     await sleep(300);
     assert.deepEqual(errors, [], `Browser errors:\n${errors.join('\n')}`);
     console.log(
-      'Browser smoke test passed: room checks, preview, host join, lock, guest passcode join, volume slider, host mute/remove, microphone gain.'
+      'Browser smoke test passed: room checks, preview, host join, instrument input, lock, guest passcode join, volume slider, host mute/remove, microphone gain.'
     );
   } catch (error) {
     if (errors.length > 0) {

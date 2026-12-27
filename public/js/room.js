@@ -48,6 +48,7 @@ const els = {
   settingsClose: $('settings-close'),
   cameraSelect: $('camera-select'),
   micSelect: $('mic-select'),
+  instrumentSelect: $('instrument-select'),
   micGainInput: $('mic-gain-input'),
   micGainValue: $('mic-gain-value'),
 
@@ -369,6 +370,23 @@ function mediaErrorMessage(error, mode) {
   return 'Could not start your mic and camera. Check your browser settings and try again.';
 }
 
+function instrumentErrorMessage(error) {
+  const name = error && error.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return 'Instrument input access was blocked. Allow audio input in your browser settings, then try again.';
+  }
+  if (name === 'NotFoundError') {
+    return 'No instrument input was found. Plug it in and try again.';
+  }
+  if (name === 'NotReadableError' || name === 'AbortError') {
+    return 'Your instrument input is busy in another app. Close that app and try again.';
+  }
+  if (name === 'OverconstrainedError') {
+    return 'This instrument input does not support the requested settings. Choose another input.';
+  }
+  return 'Could not start your instrument input. Choose another input and try again.';
+}
+
 function audioConstraints(deviceId) {
   return {
     ...AUDIO_CONSTRAINTS,
@@ -501,9 +519,12 @@ async function handleJoinSubmit(event) {
 
   saveStoredPreferences(name, instrument);
   state.localStream = stream;
+  for (const track of stream.getTracks()) {
+    track.jamcastRole = track.kind === 'video' ? 'video' : 'mic';
+  }
   watchTracks(stream);
 
-  const audioTrack = liveTrack('audio');
+  const audioTrack = liveTrack('mic');
   const videoTrack = liveTrack('video');
 
   const profile = {
@@ -1108,10 +1129,12 @@ function attachClientEvents(client) {
 
   client.addEventListener('moderated', (event) => {
     if (!state.joined || !event.detail || event.detail.action !== 'mute') return;
-    const track = liveTrack('audio');
-    if (track) track.enabled = false;
+    for (const role of ['mic', 'instrument']) {
+      const track = liveTrack(role);
+      if (track) track.enabled = false;
+    }
     syncProfileFromStream();
-    toast('The host muted your microphone.', 'error');
+    toast('The host muted your microphone and instrument input.', 'error');
   });
 
   client.addEventListener('removed', (event) => {
@@ -1597,12 +1620,17 @@ function renderAll() {
 /* Controls                                                                   */
 /* -------------------------------------------------------------------------- */
 
-function liveTrack(kind) {
+function trackRole(track) {
+  if (!track) return '';
+  return track.jamcastRole || (track.kind === 'video' ? 'video' : 'mic');
+}
+
+function liveTrack(role) {
   if (!state.localStream) return null;
   return (
     state.localStream
       .getTracks()
-      .find((track) => track.kind === kind && track.readyState === 'live') || null
+      .find((track) => track.readyState === 'live' && trackRole(track) === role) || null
   );
 }
 
@@ -1640,6 +1668,7 @@ function buildMicGain(rawTrack) {
     gain.connect(destination);
     context.resume().catch(() => {});
     const processed = destination.stream.getAudioTracks()[0];
+    processed.jamcastRole = 'mic';
     processed.enabled = rawTrack.enabled;
     state.micAudio = { context, source, gain, raw: rawTrack, track: processed };
     return processed;
@@ -1655,7 +1684,7 @@ function handleMicInputEnded(rawTrack) {
   if (state.localStream) {
     for (const track of state.localStream
       .getTracks()
-      .filter((candidate) => candidate.kind === 'audio')) {
+      .filter((candidate) => trackRole(candidate) === 'mic')) {
       state.localStream.removeTrack(track);
       track.stop();
     }
@@ -1668,7 +1697,7 @@ function handleMicInputEnded(rawTrack) {
 
 function enableMicGainIfNeeded() {
   if (state.micAudio || state.micGain === 1 || !state.localStream) return;
-  const raw = liveTrack('audio');
+  const raw = liveTrack('mic');
   if (!raw) return;
   const processed = buildMicGain(raw);
   if (processed === raw) return;
@@ -1681,7 +1710,7 @@ function enableMicGainIfNeeded() {
 
 function syncProfileFromStream() {
   if (!state.client) return;
-  const audio = liveTrack('audio');
+  const audio = liveTrack('mic');
   const video = liveTrack('video');
   state.client.updateProfile({
     micMuted: !audio || !audio.enabled,
@@ -1695,50 +1724,59 @@ function handleTrackEnded(track) {
     return;
   }
 
-  if (track.kind === 'audio') teardownMicGain();
+  const role = trackRole(track);
+  if (role === 'mic') teardownMicGain();
   state.localStream.removeTrack(track);
-  state.client.setLocalStream(state.localStream);
+  if (state.client) state.client.setLocalStream(state.localStream);
   syncProfileFromStream();
   refreshDevices().catch(() => {});
 
-  if (track.kind === 'audio') {
+  if (role === 'instrument') {
+    toast(
+      'Instrument input disconnected. Choose another input or select No instrument input.',
+      'error'
+    );
+  } else if (role === 'mic') {
     toast('Microphone disconnected. Reconnect it or choose another mic.', 'error');
   } else {
     toast('Camera disconnected. You can reconnect it or keep going with audio.', 'error');
   }
 }
 
-async function acquireTrack(kind, deviceId) {
+async function acquireTrack(role, deviceId) {
+  const mediaKind = role === 'video' ? 'video' : 'audio';
   const constraints =
-    kind === 'audio'
+    mediaKind === 'audio'
       ? { audio: audioConstraints(deviceId), video: false }
       : { audio: false, video: videoConstraints(deviceId) };
   const stream = await navigator.mediaDevices.getUserMedia(constraints);
-  const track = stream.getTracks().find((candidate) => candidate.kind === kind);
+  const track = stream.getTracks().find((candidate) => candidate.kind === mediaKind);
   if (!track) {
     stream.getTracks().forEach((candidate) => candidate.stop());
-    throw new Error(`No ${kind} track.`);
+    throw new Error(`No ${mediaKind} track.`);
   }
   // End any extra tracks so a device is never held open twice.
   stream.getTracks().forEach((candidate) => {
     if (candidate !== track) candidate.stop();
   });
+  track.jamcastRole = role;
   return track;
 }
 
-function installLocalTrack(kind, newTrack) {
-  const oldTrack = liveTrack(kind);
+function installLocalTrack(role, newTrack) {
+  newTrack.jamcastRole = role;
+  const oldTrack = liveTrack(role);
   if (oldTrack) newTrack.enabled = oldTrack.enabled;
   if (!state.localStream) state.localStream = new MediaStream();
 
   for (const track of state.localStream
     .getTracks()
-    .filter((candidate) => candidate.kind === kind)) {
+    .filter((candidate) => trackRole(candidate) === role)) {
     state.localStream.removeTrack(track);
     track.stop();
   }
 
-  if (kind === 'audio' && state.micAudio) {
+  if (role === 'mic' && state.micAudio) {
     teardownMicGain();
     const processed = buildMicGain(newTrack);
     if (processed !== newTrack) {
@@ -1756,10 +1794,20 @@ function installLocalTrack(kind, newTrack) {
   syncProfileFromStream();
 }
 
-async function toggleTrack(kind) {
+function removeRoleTrack(role) {
+  const track = liveTrack(role);
+  if (track && state.localStream) {
+    state.localStream.removeTrack(track);
+    track.stop();
+  }
+  if (state.client) state.client.setLocalStream(state.localStream);
+  syncProfileFromStream();
+}
+
+async function toggleTrack(role) {
   if (!state.joined || !state.client) return;
 
-  const track = liveTrack(kind);
+  const track = liveTrack(role);
   if (track) {
     track.enabled = !track.enabled;
     syncProfileFromStream();
@@ -1767,15 +1815,15 @@ async function toggleTrack(kind) {
   }
 
   try {
-    installLocalTrack(kind, await acquireTrack(kind));
+    installLocalTrack(role, await acquireTrack(role));
     refreshDevices().catch(() => {});
   } catch (error) {
-    toast(mediaErrorMessage(error, kind), 'error');
+    toast(mediaErrorMessage(error, role === 'video' ? 'video' : 'audio'), 'error');
   }
 }
 
 function toggleMic() {
-  return toggleTrack('audio');
+  return toggleTrack('mic');
 }
 
 function toggleCam() {
@@ -1786,30 +1834,37 @@ function toggleCam() {
 /* Device picker                                                              */
 /* -------------------------------------------------------------------------- */
 
+function applySelectOptions(select, options) {
+  const signature = JSON.stringify(options);
+  if (select.dataset.signature === signature) return;
+  select.replaceChildren();
+  for (const item of options) {
+    const option = document.createElement('option');
+    option.value = item.value;
+    option.textContent = item.label;
+    select.append(option);
+  }
+  select.dataset.signature = signature;
+}
+
 function fillDeviceSelect(select, devices, label, emptyLabel) {
   const options = devices.map((device, index) => ({
     value: device.deviceId,
     label: device.label || `${label} ${index + 1}`,
   }));
-  const signature = JSON.stringify(options);
+  if (options.length === 0) options.push({ value: '', label: emptyLabel });
+  applySelectOptions(select, options);
+}
 
-  if (select.dataset.signature !== signature) {
-    select.replaceChildren();
-    if (options.length === 0) {
-      const option = document.createElement('option');
-      option.value = '';
-      option.textContent = emptyLabel;
-      select.append(option);
-    } else {
-      for (const item of options) {
-        const option = document.createElement('option');
-        option.value = item.value;
-        option.textContent = item.label;
-        select.append(option);
-      }
-    }
-    select.dataset.signature = signature;
-  }
+function fillInstrumentSelect(select, devices) {
+  const options = [
+    { value: '', label: 'No instrument input' },
+    ...devices.map((device, index) => ({
+      value: device.deviceId,
+      label: device.label || `Instrument input ${index + 1}`,
+    })),
+  ];
+  applySelectOptions(select, options);
 }
 
 function updateDeviceSelectsDisabled() {
@@ -1817,6 +1872,7 @@ function updateDeviceSelectsDisabled() {
   for (const select of [els.cameraSelect, els.micSelect]) {
     select.disabled = busy || !select.value;
   }
+  els.instrumentSelect.disabled = busy || els.instrumentSelect.options.length <= 1;
 }
 
 async function refreshDevices() {
@@ -1826,24 +1882,25 @@ async function refreshDevices() {
   fillDeviceSelect(
     els.cameraSelect,
     devices.filter((device) => device.kind === 'videoinput'),
-    'Camera',
-    'No camera found'
+    'Webcam',
+    'No webcam found'
   );
-  fillDeviceSelect(
-    els.micSelect,
-    devices.filter((device) => device.kind === 'audioinput'),
-    'Microphone',
-    'No microphone found'
-  );
+  const audioInputs = devices.filter((device) => device.kind === 'audioinput');
+  fillDeviceSelect(els.micSelect, audioInputs, 'Microphone', 'No microphone found');
+  fillInstrumentSelect(els.instrumentSelect, audioInputs);
 
   if (state.localStream) {
-    const audioId = liveTrack('audio')?.getSettings().deviceId || '';
+    const micId = liveTrack('mic')?.getSettings().deviceId || '';
+    const instrumentId = liveTrack('instrument')?.getSettings().deviceId || '';
     const videoId = liveTrack('video')?.getSettings().deviceId || '';
-    if (Array.from(els.micSelect.options).some((option) => option.value === audioId)) {
-      els.micSelect.value = audioId;
-    }
-    if (Array.from(els.cameraSelect.options).some((option) => option.value === videoId)) {
-      els.cameraSelect.value = videoId;
+    for (const [select, deviceId] of [
+      [els.micSelect, micId],
+      [els.instrumentSelect, instrumentId],
+      [els.cameraSelect, videoId],
+    ]) {
+      if (Array.from(select.options).some((option) => option.value === deviceId)) {
+        select.value = deviceId;
+      }
     }
   }
 
@@ -1858,7 +1915,7 @@ async function openSettings() {
   try {
     await refreshDevices();
   } catch (error) {
-    toast('Could not read your camera and mic list.', 'error');
+    toast('Could not read your webcam, mic, and instrument list.', 'error');
   }
 }
 
@@ -1869,19 +1926,38 @@ function closeSettings() {
   els.settingsBtn.setAttribute('aria-expanded', 'false');
 }
 
-async function switchDevice(kind, deviceId) {
-  if (!state.joined || !state.client || state.switchingDevice || !deviceId) return;
+async function switchDevice(role, deviceId) {
+  if (!state.joined || !state.client || state.switchingDevice) return;
+
+  if (role === 'instrument' && !deviceId) {
+    removeRoleTrack('instrument');
+    refreshDevices().catch(() => {});
+    toast('Instrument input off.');
+    return;
+  }
+  if (!deviceId) return;
 
   state.switchingDevice = true;
   updateDeviceSelectsDisabled();
 
   try {
-    const newTrack = await acquireTrack(kind, deviceId);
-    installLocalTrack(kind, newTrack);
+    const newTrack = await acquireTrack(role, deviceId);
+    installLocalTrack(role, newTrack);
     await refreshDevices();
-    toast(kind === 'audio' ? 'Microphone changed.' : 'Camera changed.');
+    toast(
+      role === 'mic'
+        ? 'Microphone changed.'
+        : role === 'instrument'
+          ? 'Instrument input changed.'
+          : 'Webcam changed.'
+    );
   } catch (error) {
-    toast(mediaErrorMessage(error, kind), 'error');
+    toast(
+      role === 'instrument'
+        ? instrumentErrorMessage(error)
+        : mediaErrorMessage(error, role === 'video' ? 'video' : 'audio'),
+      'error'
+    );
     try {
       await refreshDevices();
     } catch (refreshError) {
@@ -2005,7 +2081,10 @@ function bindEvents() {
     switchDevice('video', els.cameraSelect.value);
   });
   els.micSelect.addEventListener('change', () => {
-    switchDevice('audio', els.micSelect.value);
+    switchDevice('mic', els.micSelect.value);
+  });
+  els.instrumentSelect.addEventListener('change', () => {
+    switchDevice('instrument', els.instrumentSelect.value);
   });
 
   document.addEventListener('pointerdown', (event) => {

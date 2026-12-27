@@ -19,6 +19,23 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
 node server.js --port 4000
 ```
 
+## Host JamCast from this computer
+
+Use the host launcher to run JamCast as a server for your local network. It listens on all network interfaces and opens the local address in your browser.
+
+- **Windows:** double-click `start-jamcast-host.cmd`.
+- **Linux or macOS:** run `./start-jamcast-host.sh`.
+- **Terminal:** run `npm run host`.
+
+The host uses port 3000, or the next free port if 3000 is in use. It prints the local address and the addresses for other devices on the same network. These options are available:
+
+```bash
+node host.js --port 4000
+node host.js --host 127.0.0.1 --no-open
+```
+
+Browsers allow camera, microphone, and instrument access only on `localhost` or HTTPS. The local address works on the host computer. For players in other homes, use Render or put the server behind an HTTPS address.
+
 ## Use it
 
 1. Click **Start a room** and enter your name.
@@ -40,8 +57,9 @@ node server.js --port 4000
 - **Transparent overlay:** add `&bg=transparent` to the stage link to hide the stage background and header. This is useful when you want the performer tiles over another OBS scene.
 - **Stage preview:** the **Preview stage** button opens the same feed in a browser tab. It counts as one viewer. Close old preview tabs when you are done.
 - **Room lock:** the host can set a 4–32 character passcode in **Host controls**. Guests and stage views need the passcode to enter. The host stays in with the host key saved in this browser tab.
-- **Host controls:** the host can mute a musician or remove a musician or stage view from the room.
-- **Audio controls:** use the **Mic gain** slider in **Settings** to change your microphone level locally. Use each performer's volume slider in the sidebar to change how loud they play on this device.
+- **Host controls:** the host can mute a musician's microphone and instrument input, or remove a musician or stage view from the room.
+- **Separate inputs:** open **Devices** to pick your webcam, microphone, and optional instrument input. JamCast sends the instrument input as a second audio track, so you can use a USB audio interface while your microphone stays on your voice. Choose **No instrument input** to turn it off.
+- **Audio controls:** use the **Mic gain** slider in **Devices** to change your microphone level locally. Use each performer's volume slider in the sidebar to change how loud they play on this device.
 - **Reconnect:** if the room connection drops, the page reconnects by itself and rebuilds the peer connections.
 - **Wake and restart:** the free Render plan can sleep. The lobby shows a wake message while it waits for the server. If the server restarts, old rooms close and the page shows a message with a link to start a new room.
 
@@ -162,6 +180,9 @@ See `.env.example` for a template. To load it directly: `node --env-file=.env se
 
 ```
 server.js              Express server, room API, Socket.IO signaling, TURN config
+host.js                Local host launcher: picks a port, opens the browser, prints network URLs
+start-jamcast-host.cmd Windows double-click host launcher
+start-jamcast-host.sh  Linux and macOS host launcher
 render.yaml            Render Blueprint for public HTTPS hosting
 public/index.html      Landing page
 public/room.html       Lobby, join check, green room, device controls, OBS panel
@@ -186,4 +207,4 @@ npm test
 npm run test:browser
 ```
 
-`npm test` runs the server tests. `npm run test:browser` starts a local server and a headless Chrome or Edge browser, then opens a host tab and a guest tab. It checks the lobby connection check, camera preview, host join, room lock, passcode join, the per-person volume slider, host mute and remove, and mic gain. Set `CHROME_PATH` if the browser is not in a default location. GitHub Actions runs both checks on each push to `main` and on pull requests.
+`npm test` runs the server tests. `npm run test:browser` starts a local server and a headless Chrome or Edge browser, then opens a host tab and a guest tab. It checks the lobby connection check, camera preview, host join, instrument input selection, room lock, passcode join, the per-person volume slider, host mute and remove, and mic gain. Set `CHROME_PATH` if the browser is not in a default location. GitHub Actions runs both checks on each push to `main` and on pull requests.

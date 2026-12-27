@@ -31,6 +31,13 @@ const PEER_DEFAULTS = {
   camOff: true,
 };
 
+const TRACK_ROLES = ['mic', 'instrument', 'video'];
+const ROLE_MEDIA_KIND = {
+  mic: 'audio',
+  instrument: 'audio',
+  video: 'video',
+};
+
 export async function fetchIceConfig() {
   const controller =
     typeof AbortController === 'function' ? new AbortController() : null;
@@ -378,33 +385,44 @@ export class RoomClient extends EventTarget {
     // peer uses the transceivers that setRemoteDescription() creates, then
     // swaps its local tracks into those senders (see syncSenders).
     if (withTransceivers) {
-      for (const kind of ['audio', 'video']) {
-        const track = this.localTrack(kind);
+      for (const role of TRACK_ROLES) {
+        const track = this.localTrack(role);
         const options = { direction: 'sendrecv' };
         if (track) options.streams = [this.localStream];
-        entry.senders[kind] = pc.addTransceiver(track || kind, options).sender;
+        entry.senders[role] = pc.addTransceiver(
+          track || ROLE_MEDIA_KIND[role],
+          options
+        ).sender;
       }
     }
 
     return pc;
   }
 
-  localTrack(kind) {
+  localTrack(role) {
     if (!this.localStream) return null;
-    return (
-      this.localStream
-        .getTracks()
-        .find((track) => track.kind === kind && track.readyState === 'live') ||
-      null
-    );
+    const mediaKind = ROLE_MEDIA_KIND[role];
+    const tracks = this.localStream
+      .getTracks()
+      .filter((track) => track.kind === mediaKind && track.readyState === 'live');
+    if (tracks.length === 0) return null;
+    if (role === 'video') {
+      return tracks.find((track) => !track.jamcastRole || track.jamcastRole === 'video') || null;
+    }
+    if (role === 'instrument') {
+      return tracks.find((track) => track.jamcastRole === 'instrument') || null;
+    }
+    return tracks.find((track) => !track.jamcastRole || track.jamcastRole === 'mic') || null;
   }
 
   syncSenders(entry) {
     if (!entry || !entry.pc) return;
     const transceivers = entry.pc.getTransceivers();
+    const assigned = new Set(Object.values(entry.senders).filter(Boolean));
 
-    for (const kind of ['audio', 'video']) {
-      const knownSender = entry.senders[kind] || null;
+    for (const role of TRACK_ROLES) {
+      const mediaKind = ROLE_MEDIA_KIND[role];
+      const knownSender = entry.senders[role] || null;
       let transceiver = knownSender
         ? transceivers.find((candidate) => candidate.sender === knownSender) || null
         : null;
@@ -416,21 +434,23 @@ export class RoomClient extends EventTarget {
               candidate.mid !== null &&
               candidate.receiver &&
               candidate.receiver.track &&
-              candidate.receiver.track.kind === kind
+              candidate.receiver.track.kind === mediaKind &&
+              !assigned.has(candidate.sender)
           ) || null;
       }
 
       if (!transceiver) {
         // A sender from an older connection can still be updated.
         if (knownSender) {
-          this.replaceSenderTrack(knownSender, kind);
+          this.replaceSenderTrack(knownSender, role);
         }
         continue;
       }
 
-      // A musician answers with sendrecv on both lines, even when the camera
-      // is not on yet. That lets a later camera turn-on use replaceTrack()
-      // without another offer/answer round. Viewers stay receive-only.
+      // A musician answers with sendrecv on all lines, even when the camera
+      // or instrument is off. That lets a later device turn-on use
+      // replaceTrack() without another offer/answer round. Viewers stay
+      // receive-only.
       if (this.localStream && transceiver.direction !== 'sendrecv') {
         try {
           transceiver.direction = 'sendrecv';
@@ -440,8 +460,9 @@ export class RoomClient extends EventTarget {
       }
 
       const sender = transceiver.sender;
-      entry.senders[kind] = sender;
-      this.replaceSenderTrack(sender, kind);
+      entry.senders[role] = sender;
+      assigned.add(sender);
+      this.replaceSenderTrack(sender, role);
 
       if (this.localStream && typeof sender.setStreams === 'function') {
         try {
@@ -453,8 +474,8 @@ export class RoomClient extends EventTarget {
     }
   }
 
-  replaceSenderTrack(sender, kind) {
-    const nextTrack = this.localTrack(kind);
+  replaceSenderTrack(sender, role) {
+    const nextTrack = this.localTrack(role);
     let currentTrack = null;
     try {
       currentTrack = sender.track;
@@ -464,7 +485,7 @@ export class RoomClient extends EventTarget {
     if (currentTrack === nextTrack) return;
 
     sender.replaceTrack(nextTrack).catch((error) => {
-      console.warn(`[JamCast] Could not replace the ${kind} track:`, error);
+      console.warn(`[JamCast] Could not replace the ${role} track:`, error);
       this.emit('change');
     });
   }
